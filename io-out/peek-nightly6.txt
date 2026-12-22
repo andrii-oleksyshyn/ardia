@@ -1,0 +1,47 @@
+PEEK nightly.6   1.3s pipes ['500-f646cc1adcfa1b5f', '4c81b857387ef7926c93', '4289a06ac891f45da47f', '4e4494ca57b2192d50d2', '4dac9f25d877a0383de1', '46faadb260aa88f66513', '44358749549e7cb342f9', '47e9a0f98ed82a34d7f7', '40b68e6ce4a020d9ae82']
+PEEK nightly.6   2.1s hello {'app': 'Ardia', 'version': '0.2.53-nightly.6', 'protocol': 4, 'minClientProtocol': 4}
+PEEK nightly.6   5.1s version {'version': '0.2.53-nightly.6', 'engine': 'windows', 'started': True, 'shuttingDown': False, 'windows': 1, 'tabs': 1, 'liveTabs': 0, 'profil
+PEEK nightly.6   5.1s settings {'newTabLinksOpenIn': 'peek', 'peekLinksToOtherSites': True, 'peekModifier': 'shift', 'switchToExistingTab': 'off'}
+PEEK nightly.6   7.0s RESULT pinned row | plain | Peek
+PEEK nightly.6   9.0s RESULT pinned row | target=_blank | new tab
+PEEK nightly.6  11.1s RESULT pinned row | target=_blank noopener | new tab
+PEEK nightly.6  13.1s RESULT pinned row | target=_blank same site | new tab
+PEEK nightly.6  15.0s RESULT pinned row | plain same site | same tab
+PEEK nightly.6  17.0s RESULT pinned row | named window | new tab
+PEEK nightly.6  19.8s RESULT pinned row | script window.open | new tab
+PEEK nightly.6  22.3s RESULT pinned row | script window.open on a link | new tab
+PEEK nightly.6  24.1s RESULT pinned row | script location | same tab
+PEEK nightly.6  29.2s RESULT pinned row | frame plain | nothing
+PEEK nightly.6  31.2s RESULT pinned row | frame target=_top | same tab
+PEEK nightly.6  33.2s RESULT pinned row | frame target=_blank | new tab
+PEEK nightly.6  35.1s RESULT pinned row | other subdomain | Peek
+PEEK nightly.6  37.1s RESULT pinned row | other subdomain target=_blank | new tab
+PEEK nightly.6  38.9s RESULT normal tab | plain | same tab
+PEEK nightly.6  40.9s RESULT normal tab | target=_blank | new tab
+PEEK nightly.6  42.9s RESULT normal tab | target=_blank noopener | new tab
+PEEK nightly.6  44.9s RESULT normal tab | target=_blank same site | new tab
+PEEK nightly.6  46.7s RESULT normal tab | plain same site | same tab
+PEEK nightly.6  48.7s RESULT normal tab | named window | new tab
+PEEK nightly.6  51.1s RESULT normal tab | script window.open | new tab
+PEEK nightly.6  53.6s RESULT normal tab | script window.open on a link | new tab
+PEEK nightly.6  55.4s RESULT normal tab | script location | same tab
+PEEK nightly.6  60.7s RESULT normal tab | frame plain | nothing
+PEEK nightly.6  62.5s RESULT normal tab | frame target=_top | same tab
+PEEK nightly.6  64.9s RESULT normal tab | frame target=_blank | new tab
+PEEK nightly.6  66.8s RESULT normal tab | other subdomain | same tab
+PEEK nightly.6  68.8s RESULT normal tab | other subdomain target=_blank | new tab
+PEEK nightly.6  70.7s RESULT Top App | plain | Peek
+PEEK nightly.6  72.7s RESULT Top App | target=_blank | new tab
+PEEK nightly.6  74.5s RESULT pinned group | plain | same tab
+PEEK nightly.6  76.5s RESULT pinned group | target=_blank | new tab
+PEEK nightly.6  81.9s RESULT pinned row that slept | plain | Peek
+PEEK nightly.6  87.5s RESULT pinned row that slept | target=_blank | new tab
+PEEK nightly.6  91.6s pipes ['500-f646cc1adcfa1b5f', '4fe69f5e975af0897130', '4e44953d34bb2c763903', '4a35b89be93a198cd9fb', '44e4abae2c4bbcbc727b', '4e819d62300682748922', '4fe3b6438795f067dacf', '4b1c82d407e7ee5156ee', '46bf8da472211df40aa8']
+PEEK nightly.6  91.6s hello {'app': 'Ardia', 'version': '0.2.53-nightly.6', 'protocol': 4, 'minClientProtocol': 4}
+PEEK nightly.6  97.7s RESULT pinned row after a restart | plain | Peek
+PEEK nightly.6 101.1s RESULT pinned row after a restart | target=_blank | new tab
+PEEK nightly.6 103.1s RESULT pinned row | plain | same tab
+PEEK nightly.6 105.2s RESULT pinned row | target=_blank | new tab
+PEEK nightly.6 105.6s now new-tab links open in a tab
+PEEK nightly.6 107.2s RESULT pinned row | target=_blank | new tab
+PEEK nightly.6 109.2s RESULT normal tab | target=_blank | new tab
