@@ -772,8 +772,76 @@ unsafe fn screen_point_of(window: Id, event: Id) -> NSPoint {
     }
 }
 
+fn rect_usable(rect: NSRect) -> bool {
+    rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.width.is_finite()
+        && rect.size.height.is_finite()
+        && rect.size.width > 0.0
+        && rect.size.height > 0.0
+}
+
+fn rect_contains_point(rect: NSRect, point: NSPoint) -> bool {
+    rect_usable(rect)
+        && point.x.is_finite()
+        && point.y.is_finite()
+        && point.x >= rect.origin.x
+        && point.x < rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y < rect.origin.y + rect.size.height
+}
+
+fn rect_overlap_area(a: NSRect, b: NSRect) -> f64 {
+    let w = (a.origin.x + a.size.width).min(b.origin.x + b.size.width) - a.origin.x.max(b.origin.x);
+    let h =
+        (a.origin.y + a.size.height).min(b.origin.y + b.size.height) - a.origin.y.max(b.origin.y);
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+fn screen_index_for_drag(pointer: NSPoint, proposed: NSRect, screens: &[NSRect]) -> Option<usize> {
+    if let Some(index) = screens
+        .iter()
+        .position(|screen| rect_contains_point(*screen, pointer))
+    {
+        return Some(index);
+    }
+    if !rect_usable(proposed) {
+        return None;
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for (index, screen) in screens.iter().enumerate() {
+        if !rect_usable(*screen) {
+            continue;
+        }
+        let shared = rect_overlap_area(proposed, *screen);
+        if shared > 0.0 && best.is_none_or(|(_, most)| shared > most) {
+            best = Some((index, shared));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+unsafe fn target_screen_for_drag(window: Id, pointer: NSPoint, proposed: NSRect) -> Id {
+    unsafe {
+        let screens: Id = msg_send![class!(NSScreen), screens];
+        if !screens.is_null() {
+            let count: usize = msg_send![screens, count];
+            let mut frames = Vec::with_capacity(count);
+            for index in 0..count {
+                let screen: Id = msg_send![screens, objectAtIndex: index];
+                let bounds: NSRect = msg_send![screen, frame];
+                frames.push(bounds);
+            }
+            if let Some(index) = screen_index_for_drag(pointer, proposed, &frames) {
+                return msg_send![screens, objectAtIndex: index];
+            }
+        }
+        msg_send![window, screen]
+    }
+}
+
 fn follow_pointer(state: &Rc<Mutex<MacWindowState>>) {
-    let (window, next) = {
+    let (window, pointer, next) = {
         let mut state = state.lock();
         let window = state.native_window;
         let Some(handed) = state
@@ -787,17 +855,18 @@ fn follow_pointer(state: &Rc<Mutex<MacWindowState>>) {
         let Some(next) = handed.origin_at(pointer) else {
             return;
         };
-        (window, next)
+        (window, pointer, next)
     };
     unsafe {
         let frame: NSRect = msg_send![window, frame];
         if frame.origin == next {
             return;
         }
-        let screen: Id = msg_send![window, screen];
+        let proposed = NSRect::new(next, frame.size);
+        let screen = target_screen_for_drag(window, pointer, proposed);
         let constrained: NSRect = msg_send![
             window,
-            constrainFrameRect: NSRect::new(next, frame.size),
+            constrainFrameRect: proposed,
             toScreen: screen
         ];
         let _: () = msg_send![window, setFrameOrigin: constrained.origin];

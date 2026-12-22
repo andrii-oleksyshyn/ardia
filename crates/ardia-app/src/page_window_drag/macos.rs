@@ -110,11 +110,47 @@ impl WindowMove {
         }
         unsafe {
             let proposed = NSRect::new(next, frame.size);
-            let screen: *const AnyObject = msg_send![window, screen];
+            let screen = target_screen(window, self.latest, proposed);
             let constrained: NSRect =
                 msg_send![window, constrainFrameRect: proposed, toScreen: screen];
             let _: () = msg_send![window, setFrameOrigin: constrained.origin];
         }
+    }
+}
+
+unsafe fn target_screen(
+    window: &AnyObject,
+    pointer: NSPoint,
+    proposed: NSRect,
+) -> *const AnyObject {
+    unsafe {
+        let screens: *const AnyObject = msg_send![class!(NSScreen), screens];
+        if !screens.is_null() {
+            let count: usize = msg_send![screens, count];
+            let mut frames = Vec::with_capacity(count);
+            for index in 0..count {
+                let screen: *const AnyObject = msg_send![screens, objectAtIndex: index];
+                let bounds: NSRect = msg_send![screen, frame];
+                frames.push(ardia_state::window_fit::Rect {
+                    x: bounds.origin.x,
+                    y: bounds.origin.y,
+                    w: bounds.size.width,
+                    h: bounds.size.height,
+                });
+            }
+            let candidate = ardia_state::window_fit::Rect {
+                x: proposed.origin.x,
+                y: proposed.origin.y,
+                w: proposed.size.width,
+                h: proposed.size.height,
+            };
+            if let Some(index) =
+                ardia_state::window_fit::screen_for_drag([pointer.x, pointer.y], candidate, &frames)
+            {
+                return msg_send![screens, objectAtIndex: index];
+            }
+        }
+        msg_send![window, screen]
     }
 }
 

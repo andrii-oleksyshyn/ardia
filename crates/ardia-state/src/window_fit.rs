@@ -20,6 +20,16 @@ impl Rect {
             && inner.y + inner.h <= self.y + self.h
     }
 
+    pub fn contains_point(self, x: f64, y: f64) -> bool {
+        self.usable()
+            && x.is_finite()
+            && y.is_finite()
+            && x >= self.x
+            && x < self.x + self.w
+            && y >= self.y
+            && y < self.y + self.h
+    }
+
     pub fn usable(self) -> bool {
         self.x.is_finite()
             && self.y.is_finite()
@@ -101,6 +111,29 @@ pub fn display_for(frame: Rect, displays: &[Display], primary: Option<usize>) ->
                 .filter(usable)
         })
         .or_else(|| (0..displays.len()).find(usable))
+}
+
+pub fn screen_for_drag(pointer: [f64; 2], proposed: Rect, screens: &[Rect]) -> Option<usize> {
+    if let Some(index) = screens
+        .iter()
+        .position(|screen| screen.contains_point(pointer[0], pointer[1]))
+    {
+        return Some(index);
+    }
+    if !proposed.usable() {
+        return None;
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for (index, screen) in screens.iter().enumerate() {
+        if !screen.usable() {
+            continue;
+        }
+        let shared = proposed.overlap(*screen);
+        if shared > 0.0 && best.is_none_or(|(_, most)| shared > most) {
+            best = Some((index, shared));
+        }
+    }
+    best.map(|(index, _)| index)
 }
 
 pub fn fit_on_displays(
@@ -240,5 +273,81 @@ mod tests {
             }
         }
         assert!(checked > 10_000);
+    }
+
+    #[test]
+    fn a_drag_follows_the_display_under_the_pointer_across_arrangements() {
+        let laptop = rect(0.0, 0.0, 1512.0, 982.0);
+        let right = rect(1512.0, 0.0, 2560.0, 1440.0);
+        let left = rect(-1920.0, 0.0, 1920.0, 1080.0);
+        let above = rect(0.0, 982.0, 2560.0, 1440.0);
+        let below = rect(0.0, -1080.0, 1920.0, 1080.0);
+        let window = rect(200.0, 120.0, 1100.0, 760.0);
+
+        assert_eq!(
+            screen_for_drag([1512.0, 500.0], window, &[laptop, right]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag([1511.9, 500.0], window, &[laptop, right]),
+            Some(0)
+        );
+        assert_eq!(
+            screen_for_drag([-1.0, 400.0], window, &[laptop, left]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag([700.0, 982.0], window, &[laptop, above]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag([700.0, -0.5], window, &[laptop, below]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_drag_with_pointer_outside_all_screens_picks_the_greatest_overlap() {
+        let laptop = rect(0.0, 0.0, 1512.0, 982.0);
+        let right = rect(1512.0, 0.0, 2560.0, 1440.0);
+        let crossing = rect(1100.0, 100.0, 1200.0, 800.0);
+
+        assert_eq!(
+            screen_for_drag([4072.0, 500.0], crossing, &[laptop, right]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag(
+                [5000.0, 5000.0],
+                rect(5000.0, 5000.0, 800.0, 600.0),
+                &[laptop, right]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_drag_ignores_unusable_screens_and_non_finite_coordinates() {
+        let broken = rect(0.0, 0.0, f64::NAN, 982.0);
+        let external = rect(1512.0, 0.0, 2560.0, 1440.0);
+        let proposed = rect(1600.0, 100.0, 1000.0, 700.0);
+
+        assert_eq!(
+            screen_for_drag([1700.0, 500.0], proposed, &[broken, external]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag([f64::NAN, 500.0], proposed, &[broken, external]),
+            Some(1)
+        );
+        assert_eq!(
+            screen_for_drag(
+                [f64::NAN, 500.0],
+                rect(0.0, 0.0, 0.0, 700.0),
+                &[broken, external]
+            ),
+            None
+        );
+        assert_eq!(screen_for_drag([100.0, 100.0], proposed, &[]), None);
     }
 }

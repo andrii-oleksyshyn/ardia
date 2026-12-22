@@ -6353,3 +6353,17 @@ test("shipped code changes the browser state from the state it read, never over 
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
 });
+
+test("macOS manual window-drag fallbacks constrain against the target display, not the window's old screen", () => {
+  const gpuiDrag = read("third_party/gpui/gpui_macos/src/fast/composition.rs");
+  const pageDrag = read("crates/ardia-app/src/page_window_drag/macos.rs");
+  for (const [label, body, resolver] of [
+    ["composition.rs follow_pointer", functionBody(gpuiDrag, "follow_pointer"), /target_screen_for_drag\(/],
+    ["page_window_drag/macos.rs place", functionBody(pageDrag, "place"), /target_screen\(/],
+  ]) {
+    assert.doesNotMatch(body, /msg_send!\s*\[\s*window\s*,\s*screen\s*\]/, `${label} must not pin drags to [window screen]`);
+    assert.match(body, resolver, `${label} must pick the target screen across displays`);
+  }
+  assert.match(functionBody(gpuiDrag, "target_screen_for_drag"), /class!\(NSScreen\)\s*,\s*screens[\s\S]*screen_index_for_drag\(/);
+  assert.match(functionBody(pageDrag, "target_screen"), /class!\(NSScreen\)\s*,\s*screens[\s\S]*screen_for_drag\(/);
+});

@@ -1,13 +1,13 @@
 use super::{
-    HandedMoveStep, HandedWindowMove, handed_move_step, native_move_declined, whole_scene_layer,
-    window_move_follows_press,
+    HandedMoveStep, HandedWindowMove, handed_move_step, native_move_declined,
+    screen_index_for_drag, whole_scene_layer, window_move_follows_press,
 };
 use gpui::{
     AppContext as _, Bounds, ComposedSceneLayer, CompositionSurfaceId, ContentMask, Context,
     DevicePixels, IntoElement, ParentElement as _, PlatformHeadlessRenderer as _, Quad, Render,
     ScaledPixels, Scene, Styled as _, TestAppContext, Window, div, point, px, size,
 };
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use objc2_app_kit::NSEventType;
 
@@ -218,5 +218,51 @@ fn only_a_followed_move_takes_the_drags_and_the_release_ends_it() {
     assert_eq!(
         handed_move_step(None, NSEventType::LeftMouseDragged),
         HandedMoveStep::Pass
+    );
+}
+
+fn screen_rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+#[test]
+fn a_followed_drag_targets_the_screen_under_the_pointer_or_most_overlapped() {
+    let laptop = screen_rect(0., 0., 1512., 982.);
+    let right = screen_rect(1512., 0., 2560., 1440.);
+    let left = screen_rect(-1920., 0., 1920., 1080.);
+    let above = screen_rect(0., 982., 2560., 1440.);
+    let proposed = screen_rect(200., 120., 1100., 760.);
+
+    assert_eq!(
+        screen_index_for_drag(NSPoint::new(1512., 500.), proposed, &[laptop, right]),
+        Some(1)
+    );
+    assert_eq!(
+        screen_index_for_drag(NSPoint::new(1511.5, 500.), proposed, &[laptop, right]),
+        Some(0)
+    );
+    assert_eq!(
+        screen_index_for_drag(NSPoint::new(-10., 400.), proposed, &[laptop, left]),
+        Some(1)
+    );
+    assert_eq!(
+        screen_index_for_drag(NSPoint::new(700., 982.), proposed, &[laptop, above]),
+        Some(1)
+    );
+    assert_eq!(
+        screen_index_for_drag(
+            NSPoint::new(4072., 500.),
+            screen_rect(1100., 100., 1200., 800.),
+            &[laptop, right],
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        screen_index_for_drag(
+            NSPoint::new(5000., 5000.),
+            screen_rect(5000., 5000., 800., 600.),
+            &[laptop, right],
+        ),
+        None
     );
 }
