@@ -1,0 +1,621 @@
+diff --git a/crates/ardia-app/src/coordinator/launch.rs b/crates/ardia-app/src/coordinator/launch.rs
+index 01c6315e790..b449d7ce464 100644
+--- a/crates/ardia-app/src/coordinator/launch.rs
++++ b/crates/ardia-app/src/coordinator/launch.rs
+@@ -130,6 +130,9 @@ impl AppCoordinator {
+         self.load_app_icon();
+         self.after_first_windows(AppCoordinator::restore_app_icon);
+         self.after_first_windows(|_| crate::system_probe::prewarm_login_item());
++        self.after_first_windows(|app| {
++            ardia_ui::host::UiHost::prepare_native_popovers(app);
++        });
+         let launch_consent = crate::counted::token();
+         self.after_first_windows(move |_| {
+             crate::system_probe::prewarm_default_browser_then(move |is_default| {
+diff --git a/crates/ardia-app/src/native_popover.rs b/crates/ardia-app/src/native_popover.rs
+index ae1c44f9020..9285378812c 100644
+--- a/crates/ardia-app/src/native_popover.rs
++++ b/crates/ardia-app/src/native_popover.rs
+@@ -26,7 +26,7 @@ pub fn prepare() -> bool {
+ #[cfg(popover_shim)]
+ mod swift {
+     use std::ffi::{CStr, CString, c_char, c_void};
+-    use std::sync::OnceLock;
++    use std::sync::{Once, OnceLock};
+ 
+     use ardia_ui::native_popover::PopoverEvent;
+     use futures::channel::mpsc;
+@@ -84,16 +84,37 @@ mod swift {
+         }
+     }
+ 
+-    fn api() -> Option<&'static Api> {
+-        API.get_or_init(open).as_ref()
++    fn load_in_background() {
++        static ASKED: Once = Once::new();
++        ASKED.call_once(|| {
++            let started = ardia_telemetry::counted::thread_under(
++                "ardia-popovers-load",
++                ardia_telemetry::counted::token(),
++                || {
++                    API.get_or_init(open);
++                },
++            );
++            if let Err(problem) = started {
++                log::warn!(
++                    "[popovers] couldn't load the native popovers in the background: {problem}"
++                );
++                let _ = API.set(None);
++            }
++        });
+     }
+ 
+     fn loaded() -> Option<&'static Api> {
+         API.get().and_then(Option::as_ref)
+     }
+ 
++    fn wait_until_loaded() -> Option<&'static Api> {
++        load_in_background();
++        API.wait().as_ref()
++    }
++
+     pub(super) fn prepare() -> bool {
+-        api().is_some()
++        load_in_background();
++        loaded().is_some()
+     }
+ 
+     pub(super) fn available() -> bool {
+@@ -162,7 +183,7 @@ mod swift {
+     }
+ 
+     pub fn show(json: &str) -> Option<mpsc::UnboundedReceiver<PopoverEvent>> {
+-        let api = api()?;
++        let api = loaded()?;
+         let (sender, receiver) = mpsc::unbounded();
+         let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
+         unsafe { (api.show)(c_text(json).as_ptr(), context, verify_download, event) };
+@@ -182,14 +203,14 @@ mod swift {
+     }
+ 
+     pub fn downloads_size(json: &str) -> Option<(f64, f64)> {
+-        let api = api()?;
++        let api = wait_until_loaded()?;
+         let (mut width, mut height) = (0.0, 0.0);
+         unsafe { (api.size)(c_text(json).as_ptr(), &mut width, &mut height) };
+         Some((width, height))
+     }
+ 
+     pub fn downloads_open_work() -> Option<super::OpenWork> {
+-        let api = api()?;
++        let api = wait_until_loaded()?;
+         let (mut icons, mut rows) = (0, 0);
+         unsafe { (api.work)(&mut icons, &mut rows) };
+         Some(super::OpenWork {
+diff --git a/crates/ardia-app/tests/macos_harnesses/native_popover_size.rs b/crates/ardia-app/tests/macos_harnesses/native_popover_size.rs
+index 617ffcc3cf2..f7d9d7491a8 100644
+--- a/crates/ardia-app/tests/macos_harnesses/native_popover_size.rs
++++ b/crates/ardia-app/tests/macos_harnesses/native_popover_size.rs
+@@ -1,5 +1,26 @@
+ mod mac {
+-    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size};
++    use std::ffi::{CStr, c_void};
++    use std::sync::Mutex;
++
++    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size, prepare};
++
++    unsafe extern "C" {
++        fn _dyld_register_func_for_add_image(added: extern "C" fn(*const c_void, isize));
++    }
++
++    static LOADED_ON_MAIN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
++
++    extern "C" fn image_added(header: *const c_void, _slide: isize) {
++        let mut image: libc::Dl_info = unsafe { std::mem::zeroed() };
++        if unsafe { libc::dladdr(header, &mut image) } == 0 || image.dli_fname.is_null() {
++            return;
++        }
++        let path = unsafe { CStr::from_ptr(image.dli_fname) };
++        if path.to_bytes().ends_with(b"/libardia_popovers.dylib") {
++            let on_main = unsafe { libc::pthread_main_np() } != 0;
++            LOADED_ON_MAIN.lock().unwrap().push(on_main);
++        }
++    }
+ 
+     fn downloading(id: &str) -> serde_json::Value {
+         serde_json::json!({
+@@ -86,10 +107,18 @@ mod mac {
+     }
+ 
+     pub fn main() {
++        unsafe { _dyld_register_func_for_add_image(image_added) };
++        prepare();
+         let Some(empty) = downloads_panel_size(&panel(Vec::new())) else {
+             eprintln!("native_popover_size: built without the native popovers, nothing to measure");
+             return;
+         };
++        assert_eq!(
++            *LOADED_ON_MAIN.lock().unwrap(),
++            [false],
++            "the library loads once, and never on the main thread"
++        );
++        assert!(prepare(), "the library is ready once the worker loaded it");
+         let one = downloads_panel_size(&panel(vec![downloading("first")])).expect("one row");
+         let two = downloads_panel_size(&panel(vec![downloading("first"), downloading("second")]))
+             .expect("two rows");
+diff --git a/crates/ardia-ui/src/mock.rs b/crates/ardia-ui/src/mock.rs
+index 99ead5d476e..0ca4ea0ada7 100644
+--- a/crates/ardia-ui/src/mock.rs
++++ b/crates/ardia-ui/src/mock.rs
+@@ -474,7 +474,7 @@ pub struct MockUiHost {
+     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
+     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
+     unlock_refused: Mutex<bool>,
+-    native_popovers: Mutex<bool>,
++    native_popovers: Mutex<Option<bool>>,
+ }
+ 
+ thread_local! {
+@@ -728,7 +728,7 @@ impl MockUiHost {
+             display: Mutex::new(HashMap::new()),
+             shares: Mutex::new(HashMap::new()),
+             unlock_refused: Mutex::new(false),
+-            native_popovers: Mutex::new(false),
++            native_popovers: Mutex::new(None),
+         })
+     }
+ 
+@@ -1121,10 +1121,6 @@ impl MockUiHost {
+         self.recorded.lock().downloads = downloads;
+     }
+ 
+-    pub fn set_native_popovers(&self, on: bool) {
+-        *self.native_popovers.lock() = on;
+-    }
+-
+     pub fn popover_event(&self, event: crate::native_popover::PopoverEvent) {
+         if let Some(events) = &self.recorded.lock().popover_events {
+             let _ = events.unbounded_send(event);
+@@ -2727,7 +2723,11 @@ impl UiHost for MockUiHost {
+     }
+ 
+     fn native_popovers(&self) -> bool {
+-        *self.native_popovers.lock()
++        self.native_popovers.lock().is_some()
++    }
++
++    fn prepare_native_popovers(&self) -> bool {
++        *self.native_popovers.lock() == Some(true)
+     }
+ 
+     fn show_popover(
+@@ -2735,7 +2735,7 @@ impl UiHost for MockUiHost {
+         json: String,
+     ) -> Option<futures::channel::mpsc::UnboundedReceiver<crate::native_popover::PopoverEvent>>
+     {
+-        if !*self.native_popovers.lock() {
++        if self.native_popovers.lock().is_none() {
+             return None;
+         }
+         let mut recorded = self.recorded.lock();
+diff --git a/crates/ardia-ui/src/mock/menus.rs b/crates/ardia-ui/src/mock/menus.rs
+index d495ddea693..0bcff18ab8e 100644
+--- a/crates/ardia-ui/src/mock/menus.rs
++++ b/crates/ardia-ui/src/mock/menus.rs
+@@ -23,6 +23,14 @@ impl MockUiHost {
+         self.recorded.lock().arc_themes = themes;
+     }
+ 
++    pub fn set_native_popovers(&self, on: bool) {
++        *self.native_popovers.lock() = on.then_some(true);
++    }
++
++    pub fn set_native_popovers_loading(&self, loading: bool) {
++        *self.native_popovers.lock() = Some(!loading);
++    }
++
+     pub fn hold_menus(&self) {
+         self.recorded.lock().menus.held_menus = Some(Vec::new());
+     }
+diff --git a/crates/ardia-ui/src/msg.rs b/crates/ardia-ui/src/msg.rs
+index dca29dbf5b4..9d067984c19 100644
+--- a/crates/ardia-ui/src/msg.rs
++++ b/crates/ardia-ui/src/msg.rs
+@@ -217,6 +217,7 @@ pub enum Msg {
+     },
+     NativeMenuClosed,
+     NativePopoverClosed(u64),
++    NativePopoverWaited(u64),
+     Rename(Option<RenameTarget>),
+     TileLetters(Option<TabId>),
+     HoverTab(Option<TabId>),
+diff --git a/crates/ardia-ui/src/native_popover.rs b/crates/ardia-ui/src/native_popover.rs
+index 0f66da6249b..2b7ac090b28 100644
+--- a/crates/ardia-ui/src/native_popover.rs
++++ b/crates/ardia-ui/src/native_popover.rs
+@@ -10,7 +10,7 @@ use ardia_state::tabs::Tab;
+ use ardia_state::windows::Popover;
+ use base64::Engine as _;
+ use futures::StreamExt as _;
+-use gpui::{App, Context, Image, Window};
++use gpui::{AnyElement, App, Context, Image, Window};
+ use serde::Serialize;
+ 
+ use crate::msg::{MenuTarget, Msg};
+@@ -73,11 +73,28 @@ pub struct Shown {
+     menus: Rc<RefCell<Answers>>,
+ }
+ 
++struct Waiting {
++    popover: Popover,
++    generation: u64,
++    over: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Turn {
++    Native,
++    Waits,
++    BuiltIn,
++}
++
+ const REOPEN_GUARD: Duration = Duration::from_millis(400);
++const LOAD_POLL: Duration = Duration::from_millis(10);
++const LOAD_POLLS: usize = 30;
+ 
+ #[derive(Default)]
+ pub struct NativePopovers {
+     shown: Option<Shown>,
++    waiting: Option<Waiting>,
++    built_in: Option<Popover>,
+     generation: u64,
+     dismissed: Option<(Popover, Instant)>,
+ }
+@@ -87,6 +104,51 @@ impl NativePopovers {
+         self.shown.is_some()
+     }
+ 
++    fn turn(&mut self, popover: &Popover, ready: bool, wake: impl FnOnce(u64)) -> Turn {
++        if ready {
++            self.waiting = None;
++            return Turn::Native;
++        }
++        match &self.waiting {
++            Some(waiting) if waiting.over => {
++                self.waiting = None;
++                self.built_in = Some(popover.clone());
++                Turn::BuiltIn
++            }
++            Some(_) => Turn::Waits,
++            None => {
++                self.generation += 1;
++                self.waiting = Some(Waiting {
++                    popover: popover.clone(),
++                    generation: self.generation,
++                    over: false,
++                });
++                wake(self.generation);
++                Turn::Waits
++            }
++        }
++    }
++
++    fn forget_other(&mut self, popover: Option<&Popover>) {
++        if self.built_in.as_ref() != popover {
++            self.built_in = None;
++        }
++        self.waiting
++            .take_if(|waiting| Some(&waiting.popover) != popover);
++    }
++
++    fn waited(&mut self, generation: u64) -> bool {
++        let Some(waiting) = self
++            .waiting
++            .as_mut()
++            .filter(|waiting| waiting.generation == generation)
++        else {
++            return false;
++        };
++        waiting.over = true;
++        true
++    }
++
+     pub fn closed_by_user(&mut self, generation: u64, now: Instant) -> bool {
+         let Some(shown) = self.shown.take_if(|shown| shown.generation == generation) else {
+             return false;
+@@ -299,6 +361,32 @@ pub struct Surface<'a> {
+ pub(crate) struct Presentation<'a> {
+     pub gpui: Option<&'a Popover>,
+     pub immediate: Option<&'a Popover>,
++    waits: Option<&'a Popover>,
++}
++
++impl Presentation<'_> {
++    pub fn press_away(&self, c: &Chrome, enabled: bool) -> Option<AnyElement> {
++        (enabled && self.waits == Some(&Popover::Downloads))
++            .then(|| crate::popovers::downloads::press_away_while_waiting(c))
++    }
++}
++
++fn wake_once_loaded(c: &Chrome, generation: u64, window: &Window, cx: &App) {
++    let host = c.host.clone();
++    let emit = c.emit.clone();
++    window
++        .spawn(cx, async move |cx| {
++            for _ in 0..LOAD_POLLS {
++                cx.background_executor().timer(LOAD_POLL).await;
++                if host.prepare_native_popovers() || !host.native_popovers() {
++                    break;
++                }
++            }
++            let _ = cx.update(|window, cx| {
++                emit.send(Msg::NativePopoverWaited(generation), window, cx);
++            });
++        })
++        .detach();
+ }
+ 
+ pub(crate) fn present<'a>(
+@@ -313,12 +401,19 @@ pub(crate) fn present<'a>(
+         .shown
+         .as_ref()
+         .is_some_and(|shown| Some(&shown.popover) == popover);
+-    let native = popover.filter(|kind| {
+-        c.host.native_popovers() && fits(kind, c, window, cx) && c.host.prepare_native_popovers()
++    state.forget_other(popover);
++    let asked = popover.filter(|kind| {
++        state.built_in.is_none() && c.host.native_popovers() && fits(kind, c, window, cx)
+     });
+     let wait_for_owner =
+-        matches!(native, Some(Popover::Downloads)) && !was_native && !window.is_window_active();
+-    let wanted = match native.filter(|_| !wait_for_owner) {
++        matches!(asked, Some(Popover::Downloads)) && !was_native && !window.is_window_active();
++    let turn = asked.filter(|_| !wait_for_owner).map(|kind| {
++        state.turn(kind, c.host.prepare_native_popovers(), |generation| {
++            wake_once_loaded(c, generation, window, cx);
++        })
++    });
++    let waits = asked.filter(|_| turn == Some(Turn::Waits));
++    let wanted = match asked.filter(|_| turn == Some(Turn::Native)) {
+         Some(Popover::SiteControls) => surface.tab.map(|tab| {
+             crate::site::render::native_site_wanted(
+                 c,
+@@ -337,14 +432,21 @@ pub(crate) fn present<'a>(
+         _ => None,
+     };
+     sync(state, c, wanted, window, cx);
+-    let native = state.is_open() || wait_for_owner;
++    let native = state.is_open() || wait_for_owner || waits.is_some();
+     Presentation {
+         gpui: popover.filter(|_| !native),
+         immediate: popover.filter(|_| native || was_native),
++        waits,
+     }
+ }
+ 
+ impl BrowserWindowView {
++    pub(crate) fn native_popover_waited(&mut self, generation: u64, cx: &mut Context<Self>) {
++        if self.native_popovers.waited(generation) {
++            cx.notify();
++        }
++    }
++
+     pub(crate) fn native_popover_closed(
+         &mut self,
+         generation: u64,
+diff --git a/crates/ardia-ui/src/popovers/downloads.rs b/crates/ardia-ui/src/popovers/downloads.rs
+index a1823bc3e9c..d3da13994b7 100644
+--- a/crates/ardia-ui/src/popovers/downloads.rs
++++ b/crates/ardia-ui/src/popovers/downloads.rs
+@@ -84,9 +84,23 @@ fn closes_on_press_away(
+     if !enabled {
+         return panel;
+     }
++    panel.on_mouse_down_out(close_on_press(c))
++}
++
++pub fn press_away_while_waiting(c: &Chrome) -> AnyElement {
++    div()
++        .absolute()
++        .size_0()
++        .on_mouse_down_out(close_on_press(c))
++        .into_any_element()
++}
++
++fn close_on_press(
++    c: &Chrome,
++) -> impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+     let emit = c.emit.clone();
+     let window_id = c.window.id.clone();
+-    panel.on_mouse_down_out(move |event, window, cx| {
++    move |event, window, cx| {
+         note_pressed_away(&window_id, event);
+         emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
+         emit.send(
+@@ -97,7 +111,7 @@ fn closes_on_press_away(
+             window,
+             cx,
+         );
+-    })
++    }
+ }
+ 
+ pub fn human_bytes(bytes: f64) -> String {
+diff --git a/crates/ardia-ui/src/tests/native_popovers.rs b/crates/ardia-ui/src/tests/native_popovers.rs
+index c4266d073f9..05b6592ffe6 100644
+--- a/crates/ardia-ui/src/tests/native_popovers.rs
++++ b/crates/ardia-ui/src/tests/native_popovers.rs
+@@ -190,6 +190,142 @@ fn each_open_popover_has_one_renderer_across_every_host_transition(cx: &mut Test
+     }
+ }
+ 
++const PANELS: [(Popover, &str); 2] = [
++    (Popover::Downloads, "downloads-popover"),
++    (Popover::SiteControls, "site-controls"),
++];
++
++fn wait_ms(browser: &Browser, cx: &mut TestAppContext, ms: u64) {
++    for _ in 0..ms / 10 {
++        let step = std::time::Duration::from_millis(10);
++        crate::sidebar::motion_clock::advance(step);
++        cx.executor().advance_clock(step);
++        cx.run_until_parked();
++    }
++    browser.redraw(cx);
++}
++
++fn open_while_loading(kind: &Popover, cx: &mut TestAppContext) -> Browser {
++    let browser = Browser::open(cx);
++    browser.new_tab(cx, "https://example.com/");
++    browser.host.set_native_popovers_loading(true);
++    browser.set_popover(cx, Some(kind.clone()));
++    browser.redraw(cx);
++    browser
++}
++
++#[gpui::test]
++fn a_popover_asked_for_while_the_library_loads_opens_natively_once_it_is_ready(
++    cx: &mut TestAppContext,
++) {
++    let _clock = SteppedClock::start();
++    for (kind, selector) in PANELS {
++        let browser = open_while_loading(&kind, cx);
++        wait_ms(&browser, cx, 100);
++        assert!(shown(&browser).is_empty(), "{kind:?}");
++        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
++        browser.host.set_native_popovers_loading(false);
++        cx.executor()
++            .advance_clock(std::time::Duration::from_millis(10));
++        cx.run_until_parked();
++        assert_eq!(shown(&browser).len(), 1, "{kind:?} opens by itself");
++        wait_ms(&browser, cx, 1000);
++        assert_eq!(shown(&browser).len(), 1, "{kind:?}");
++        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
++    }
++}
++
++#[gpui::test]
++fn a_slow_library_opens_the_built_in_panel_which_stays_until_it_closes(cx: &mut TestAppContext) {
++    let _clock = SteppedClock::start();
++    for (kind, selector) in PANELS {
++        let browser = open_while_loading(&kind, cx);
++        wait_ms(&browser, cx, 290);
++        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
++        wait_ms(&browser, cx, 10);
++        assert!(browser.bounds(cx, selector).is_some(), "{kind:?}");
++        wait_ms(&browser, cx, 700);
++        browser.host.set_native_popovers_loading(false);
++        wait_ms(&browser, cx, 1000);
++        assert!(shown(&browser).is_empty(), "{kind:?}");
++        assert!(browser.bounds(cx, selector).is_some(), "{kind:?}");
++        browser.set_popover(cx, None);
++        wait_ms(&browser, cx, 1000);
++        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
++        browser.set_popover(cx, Some(kind.clone()));
++        browser.redraw(cx);
++        assert_eq!(
++            shown(&browser).len(),
++            1,
++            "{kind:?} opens natively next time"
++        );
++    }
++}
++
++#[gpui::test]
++fn a_library_that_cannot_load_opens_the_built_in_panel_at_once(cx: &mut TestAppContext) {
++    let _clock = SteppedClock::start();
++    for (kind, selector) in PANELS {
++        let browser = open_while_loading(&kind, cx);
++        browser.host.set_native_popovers(false);
++        wait_ms(&browser, cx, 10);
++        assert!(browser.bounds(cx, selector).is_some(), "{kind:?}");
++        assert!(shown(&browser).is_empty(), "{kind:?}");
++    }
++}
++
++#[gpui::test]
++fn a_popover_closed_while_it_waits_never_opens_late(cx: &mut TestAppContext) {
++    type Close = fn(&Browser, &mut TestAppContext, &Popover);
++    let ways: [(&str, Close); 4] = [
++        ("asked for again", |browser, cx, kind| {
++            send_and_park(browser, cx, Msg::TogglePopover(kind.clone()));
++        }),
++        ("Escape", |browser, cx, _| {
++            browser.update(cx, |view, window, cx| view.dismiss_by_key(window, cx));
++        }),
++        ("a click elsewhere", |browser, cx, _| {
++            browser.click_at(cx, gpui::point(gpui::px(700.0), gpui::px(500.0)));
++        }),
++        ("leaving the window", |browser, cx, _| {
++            browser.visual(cx).deactivate_window();
++            cx.run_until_parked();
++        }),
++    ];
++    let _clock = SteppedClock::start();
++    for (kind, selector) in PANELS {
++        for (way, close) in ways {
++            for ready in [true, false] {
++                let browser = open_while_loading(&kind, cx);
++                wait_ms(&browser, cx, 50);
++                close(&browser, cx, &kind);
++                assert_eq!(popover(&browser), None, "{kind:?}, {way}");
++                browser.host.set_native_popovers_loading(!ready);
++                wait_ms(&browser, cx, 1000);
++                assert!(shown(&browser).is_empty(), "{kind:?}, {way}");
++                assert!(browser.bounds(cx, selector).is_none(), "{kind:?}, {way}");
++            }
++        }
++    }
++}
++
++#[gpui::test]
++fn an_older_wait_cannot_end_a_newer_one(cx: &mut TestAppContext) {
++    let _clock = SteppedClock::start();
++    for (kind, selector) in PANELS {
++        let browser = open_while_loading(&kind, cx);
++        wait_ms(&browser, cx, 200);
++        browser.set_popover(cx, None);
++        browser.redraw(cx);
++        browser.set_popover(cx, Some(kind.clone()));
++        browser.redraw(cx);
++        wait_ms(&browser, cx, 200);
++        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
++        wait_ms(&browser, cx, 100);
++        assert!(browser.bounds(cx, selector).is_some(), "{kind:?}");
++    }
++}
++
+ #[gpui::test]
+ fn downloads_wait_for_their_owner_while_little_ardia_is_key(cx: &mut TestAppContext) {
+     let browser = Browser::open(cx);
+diff --git a/crates/ardia-ui/src/window/browser_window.rs b/crates/ardia-ui/src/window/browser_window.rs
+index 9ad13c2c017..96f7a6884d4 100644
+--- a/crates/ardia-ui/src/window/browser_window.rs
++++ b/crates/ardia-ui/src/window/browser_window.rs
+@@ -1704,6 +1704,7 @@ impl BrowserWindowView {
+             Msg::NativePopoverClosed(generation) => {
+                 self.native_popover_closed(generation, window, cx)
+             }
++            Msg::NativePopoverWaited(generation) => self.native_popover_waited(generation, cx),
+             Msg::EditPinnedUrl(tab) => {
+                 let state = Arc::clone(&self.state);
+                 crate::popovers::pin_prompts::edit_pinned_url(
+@@ -5985,8 +5986,8 @@ impl BrowserWindowView {
+         };
+         let floating_resize = layout.resize.filter(|_| layout.peek.is_some());
+         let docked_resize = layout.resize.filter(|_| layout.peek.is_none());
+-        let downloads_press_away =
+-            downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
++        let press_away = !command_bar_open && !catcher_occludes && !self.confirm_close;
++        let downloads_press_away = downloads_open && press_away;
+         let catcher_emit = self.emit.clone();
+         let catcher_closes_popover = self.ui.menu.is_none()
+             && !self.overlays.history_open()
+@@ -6572,6 +6573,7 @@ impl BrowserWindowView {
+                         .with_priority(2),
+                 )
+             })
++            .children(presentation.press_away(&chrome, press_away))
+             .children(gpui::hot_call!(
+                 crate::popovers::downloads::flight,
+                 &chrome,
