@@ -1,66 +1,52 @@
 name: Film Windows
-
 on:
   push:
     branches: ["film-windows/**"]
-
 permissions:
   contents: read
   actions: read
-
 jobs:
-  film:
-    name: Film ${{ matrix.side }}
+  check:
+    name: Setup against a real policy
     runs-on: windows-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        side: [before, after]
-    env:
-      SIDE: ${{ matrix.side }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /film-windows/
-            /version.env
-            /scripts/windows/*.ps1
-            /scripts/windows/engine/prebuilt.json
-            /scripts/windows/engine/inputs/Ardia.ico
-      - name: Tools
-        shell: bash
-        run: |
-          for tool in zstd:zstandard ffmpeg:ffmpeg; do
-            command -v "${tool%%:*}" >/dev/null || choco install -y "${tool##*:}" --no-progress --limit-output
-          done
-          echo "/c/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
-      - name: Ardia and its engine
+            film-windows
+            scripts/windows
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 837f55e228fb29fec5e7731a0a98b1b2bb2ba743
+          path: pr
+          sparse-checkout: scripts/windows
+      - name: Download the app
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = "Stop"
           $plan = Get-Content -Raw film-windows/plan.json | ConvertFrom-Json
-          $build = $plan.$env:SIDE
-          gh run download $build.run --name windows-x64-bins --dir "$env:RUNNER_TEMP/bins"
-          if ($LASTEXITCODE -ne 0) { throw "run $($build.run) has no windows-x64-bins" }
+          gh run download $plan.base --name Ardia-Setup-x64 --dir "$env:RUNNER_TEMP/base"
+          if ($LASTEXITCODE -ne 0) { throw "run $($plan.base) has no Ardia-Setup-x64" }
+          gh run download $plan.pr --name windows-x64-bins --dir "$env:RUNNER_TEMP/bins"
+          if ($LASTEXITCODE -ne 0) { throw "run $($plan.pr) has no windows-x64-bins" }
+          if (-not (Get-Command zstd -ErrorAction SilentlyContinue)) { choco install -y zstandard --no-progress --limit-output; $env:PATH += ";C:\ProgramData\chocolatey\bin" }
           zstd -dq "$env:RUNNER_TEMP/bins/ardia_app_host.dll.zst"
           if ($LASTEXITCODE -ne 0) { throw "the app library didn't unpack" }
-          $pin = gh api "repos/$env:GH_REPO/contents/scripts/windows/engine/prebuilt.json?ref=$($build.sha)" -H "Accept: application/vnd.github.raw+json"
-          if ($LASTEXITCODE -ne 0) { throw "couldn't read the engine that $($build.sha) pins" }
-          $pin | Set-Content scripts/windows/engine/prebuilt.json
-          scripts/windows/fetch-engine.ps1 -Cpu x64 -Out "$env:RUNNER_TEMP/engine"
-          scripts/windows/assemble-gpui.ps1 -Engine "$env:RUNNER_TEMP/engine" -AppDll "$env:RUNNER_TEMP/bins/ardia_app_host.dll" -LauncherName Ardia.exe -TestBuild -Out "$env:RUNNER_TEMP/app"
-      - name: Film
+      - name: Run both setups against a real policy
         shell: pwsh
-        run: scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $base = (Get-ChildItem -Recurse "$env:RUNNER_TEMP/base" -Filter "Ardia-Setup-*.exe" | Select-Object -First 1).FullName
+          film-windows/check.ps1 -Base $base -PrDll "$env:RUNNER_TEMP\bins\ardia_app_host.dll" -PrScripts "$PWD\pr\scripts\windows" -MainScripts "$PWD\scripts\windows" -Out "$env:RUNNER_TEMP\film"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: film-${{ matrix.side }}
+          name: setup-check
           path: ${{ runner.temp }}/film
           retention-days: 3
